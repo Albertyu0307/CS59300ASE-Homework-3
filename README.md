@@ -80,6 +80,14 @@ FAILED tests/test_hw3bug.py::test_find_undeclared_variables_set_in_all_nested_if
 
 These failures are expected: they show the bug.
 
+## Note on GitHub's red ✗ marks
+
+The GitHub Actions workflows in `.github/workflows/` came from upstream Jinja
+along with the 3.1.6 code. They no longer run on GitHub's current machines
+(for example, Python 3.7–3.9 are no longer available there) and fail even on
+the unmodified 3.1.6 commit, so the red ✗ next to a commit says nothing about
+the code. All testing was done locally with the commands above.
+
 ---
 
 *The original Jinja README follows.*
