@@ -288,3 +288,80 @@ def test_if_branching_multi_scope():
         "l_1_item": ("param", None),
         "l_1_expression": ("resolve", "expression"),
     }
+
+
+def test_if_branching_stores_all_branches():
+    tmpl = nodes.Template(
+        [
+            nodes.If(
+                nodes.Name("expression", "load"),
+                [nodes.Assign(nodes.Name("variable", "store"), nodes.Const(42))],
+                [],
+                [nodes.Assign(nodes.Name("variable", "store"), nodes.Const(23))],
+            )
+        ]
+    )
+
+    sym = symbols_for_node(tmpl)
+    assert sym.stores == {"variable"}
+    assert sym.loads == {
+        "l_0_variable": ("undefined", None),
+        "l_0_expression": ("resolve", "expression"),
+    }
+
+
+def test_if_branching_stores_all_elif_branches():
+    elif_ = nodes.If(
+        nodes.Name("other", "load"),
+        [nodes.Assign(nodes.Name("variable", "store"), nodes.Const(23))],
+        [],
+        [],
+    )
+    tmpl = nodes.Template(
+        [
+            nodes.If(
+                nodes.Name("expression", "load"),
+                [nodes.Assign(nodes.Name("variable", "store"), nodes.Const(42))],
+                [elif_],
+                [nodes.Assign(nodes.Name("variable", "store"), nodes.Const(7))],
+            )
+        ]
+    )
+
+    sym = symbols_for_node(tmpl)
+    assert sym.stores == {"variable"}
+    assert sym.loads == {
+        "l_0_variable": ("undefined", None),
+        "l_0_expression": ("resolve", "expression"),
+        "l_0_other": ("resolve", "other"),
+    }
+
+
+def test_if_branching_stores_after_nested_scope_load():
+    for_loop = nodes.For(
+        nodes.Name("item", "store"),
+        nodes.Name("seq", "load"),
+        [nodes.Output([nodes.Name("variable", "load")])],
+        [],
+        None,
+        False,
+    )
+    tmpl = nodes.Template(
+        [
+            for_loop,
+            nodes.If(
+                nodes.Name("expression", "load"),
+                [nodes.Assign(nodes.Name("variable", "store"), nodes.Const(42))],
+                [],
+                [nodes.Assign(nodes.Name("variable", "store"), nodes.Const(23))],
+            ),
+        ]
+    )
+
+    sym = symbols_for_node(tmpl)
+    assert sym.stores == {"variable"}
+    assert sym.loads == {
+        "l_0_seq": ("resolve", "seq"),
+        "l_0_variable": ("resolve", "variable"),
+        "l_0_expression": ("resolve", "expression"),
+    }

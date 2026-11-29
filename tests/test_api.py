@@ -202,6 +202,185 @@ class TestMeta:
         x = meta.find_undeclared_variables(ast)
         assert x == {"a", "b", "c"}
 
+    @pytest.mark.parametrize(
+        "source,expect",
+        (
+            # if/elif/else
+            (
+                "{% if a %}{% set x = 1 %}{% elif b %}{% set x = 2 %}"
+                "{% else %}{% set x = 3 %}{% endif %}{{ x }}",
+                {"a", "b"},
+            ),
+            (
+                "{% if a %}{% set x = 1 %}{% elif b %}{% set x = 2 %}"
+                "{% elif c %}{% set x = 3 %}{% else %}{% set x = 4 %}{% endif %}"
+                "{{ x }}",
+                {"a", "b", "c"},
+            ),
+            (
+                "{% if a %}{% set x = 1 %}{% elif b %}"
+                "{% if c %}{% set x = 2 %}{% else %}{% set x = 3 %}{% endif %}"
+                "{% else %}{% set x = 4 %}{% endif %}{{ x }}",
+                {"a", "b", "c"},
+            ),
+            # other ways of assigning
+            (
+                "{% if c %}{% set x %}1{% endset %}{% else %}{% set x = 2 %}"
+                "{% endif %}{{ x }}",
+                {"c"},
+            ),
+            (
+                "{% if c %}{% macro x() %}1{% endmacro %}{% else %}{% set x = 2 %}"
+                "{% endif %}{{ x }}",
+                {"c"},
+            ),
+            (
+                "{% if c %}{% set x, y = 1, 2 %}{% else %}{% set x, y = 3, 4 %}"
+                "{% endif %}{{ x }}{{ y }}",
+                {"c"},
+            ),
+            # inside loops and macros
+            (
+                "{% for i in s %}{% if c %}{% set x = 1 %}{% else %}{% set x = 2 %}"
+                "{% endif %}{{ x }}{% endfor %}",
+                {"s", "c"},
+            ),
+            (
+                "{% macro m() %}{% if c %}{% set x = 1 %}{% else %}{% set x = 2 %}"
+                "{% endif %}{{ x }}{% endmacro %}{{ m() }}",
+                {"c"},
+            ),
+            (
+                "{% set x = 0 %}{% for i in s %}{% if c %}{% set x = 1 %}"
+                "{% else %}{% set x = 2 %}{% endif %}{{ x }}{% endfor %}{{ x }}",
+                {"s", "c"},
+            ),
+            # several ifs, and assigning again afterwards
+            (
+                "{% if c %}{% set x = 1 %}{% else %}{% set x = 2 %}{% endif %}"
+                "{% if d %}{% set y = 1 %}{% else %}{% set y = 2 %}{% endif %}"
+                "{{ x }}{{ y }}",
+                {"c", "d"},
+            ),
+            (
+                "{% if c %}{% set x = 1 %}{% else %}{% set x = 2 %}{% endif %}"
+                "{% set x = 3 %}{{ x }}",
+                {"c"},
+            ),
+            # nested scopes that only run after the if, or don't use x
+            (
+                "{% if c %}{% set x = 1 %}{% else %}{% set x = 2 %}{% endif %}"
+                "{% for i in s %}{{ x }}{% endfor %}",
+                {"s", "c"},
+            ),
+            (
+                "{% if c %}{% set x = 1 %}{% else %}{% set x = 2 %}{% endif %}"
+                "{% with %}{{ x }}{% endwith %}",
+                {"c"},
+            ),
+            (
+                "{% for i in s %}{{ i }}{% endfor %}"
+                "{% if c %}{% set x = 1 %}{% else %}{% set x = 2 %}{% endif %}{{ x }}",
+                {"s", "c"},
+            ),
+        ),
+    )
+    def test_find_undeclared_variables_assigned_in_every_branch(
+        self, env, source, expect
+    ):
+        ast = env.parse(source)
+        assert meta.find_undeclared_variables(ast) == expect
+
+    @pytest.mark.parametrize(
+        "source,expect",
+        (
+            ("{% if c %}{% set x = 1 %}{% endif %}{{ x }}", {"c", "x"}),
+            ("{% if c %}{% else %}{% set x = 1 %}{% endif %}{{ x }}", {"c", "x"}),
+            (
+                "{% if a %}{% set x = 1 %}{% elif b %}{% set x = 2 %}{% endif %}"
+                "{{ x }}",
+                {"a", "b", "x"},
+            ),
+            (
+                "{% if a %}{% set x = 1 %}{% elif b %}{% else %}{% set x = 3 %}"
+                "{% endif %}{{ x }}",
+                {"a", "b", "x"},
+            ),
+            (
+                "{% if a %}{% if b %}{% set x = 1 %}{% endif %}"
+                "{% else %}{% set x = 2 %}{% endif %}{{ x }}",
+                {"a", "b", "x"},
+            ),
+            (
+                "{% if c %}{% set x = 1 %}{% else %}{% set y = 2 %}{% endif %}"
+                "{{ x }}{{ y }}",
+                {"c", "x", "y"},
+            ),
+        ),
+    )
+    def test_find_undeclared_variables_assigned_in_some_branches(
+        self, env, source, expect
+    ):
+        ast = env.parse(source)
+        assert meta.find_undeclared_variables(ast) == expect
+
+    @pytest.mark.parametrize(
+        "source,expect",
+        (
+            (
+                "{{ x }}{% if c %}{% set x = 1 %}{% else %}{% set x = 2 %}"
+                "{% endif %}",
+                {"c", "x"},
+            ),
+            (
+                "{% if x %}{% set x = 1 %}{% else %}{% set x = 2 %}{% endif %}"
+                "{{ x }}",
+                {"x"},
+            ),
+            (
+                "{% if a %}{% set x = 1 %}{% elif x %}{% set x = 2 %}"
+                "{% else %}{% set x = 3 %}{% endif %}{{ x }}",
+                {"a", "x"},
+            ),
+            (
+                "{% if c %}{{ x }}{% set x = 1 %}{% else %}{% set x = 2 %}"
+                "{% endif %}",
+                {"c", "x"},
+            ),
+            (
+                "{% if c %}{% set x = 1 %}{% else %}{{ x }}{% set x = 2 %}"
+                "{% endif %}",
+                {"c", "x"},
+            ),
+            (
+                "{% for i in s %}{{ x }}{% if c %}{% set x = 1 %}"
+                "{% else %}{% set x = 2 %}{% endif %}{% endfor %}",
+                {"s", "c", "x"},
+            ),
+            # a nested scope that runs before the if sees the outside value
+            (
+                "{% for i in s %}{{ x }}{% endfor %}"
+                "{% if c %}{% set x = 1 %}{% else %}{% set x = 2 %}{% endif %}{{ x }}",
+                {"s", "c", "x"},
+            ),
+            (
+                "{% macro m() %}{{ x }}{% endmacro %}{{ m() }}"
+                "{% if c %}{% set x = 1 %}{% else %}{% set x = 2 %}{% endif %}{{ x }}",
+                {"c", "x"},
+            ),
+            (
+                "{% if c %}{% for i in s %}{{ x }}{% endfor %}{% set x = 1 %}"
+                "{% else %}{% set x = 2 %}{% endif %}{{ x }}",
+                {"c", "s", "x"},
+            ),
+        ),
+    )
+    def test_find_undeclared_variables_read_before_assignment(
+        self, env, source, expect
+    ):
+        ast = env.parse(source)
+        assert meta.find_undeclared_variables(ast) == expect
+
     def test_find_refererenced_templates(self, env):
         ast = env.parse('{% extends "layout.html" %}{% include helper %}')
         i = meta.find_referenced_templates(ast)

@@ -337,6 +337,47 @@ class TestIfCondition:
         tmpl = env.from_string("{% if true %}{% set foo = 1 %}{% endif %}{{ foo }}")
         assert tmpl.render() == "1"
 
+    def test_set_in_every_branch(self, env):
+        tmpl = env.from_string(
+            "{% if a %}{% set x = 1 %}{% elif b %}{% set x = 2 %}"
+            "{% else %}{% set x = 3 %}{% endif %}{{ x }}"
+        )
+        assert tmpl.render(a=True, b=False) == "1"
+        assert tmpl.render(a=False, b=True) == "2"
+        assert tmpl.render(a=False, b=False) == "3"
+        assert tmpl.render(a=False, b=False, x="ctx") == "3"
+        tmpl = env.from_string(
+            "{% for i in [1, 2] %}{% if i == 1 %}{% set x = 'a' %}"
+            "{% else %}{% set x = 'b' %}{% endif %}{{ x }}{% endfor %}"
+        )
+        assert tmpl.render(x="ctx") == "ab"
+
+    @pytest.mark.parametrize(
+        "before,expect",
+        (
+            ("{% for i in [1] %}[{{ x }}]{% endfor %}", "[ctx]"),
+            ("{% macro m() %}[{{ x }}]{% endmacro %}{{ m() }}", "[ctx]"),
+            (
+                "{% macro m() %}{{ caller() }}{% endmacro %}"
+                "{% call m() %}[{{ x }}]{% endcall %}",
+                "[ctx]",
+            ),
+            ("{% with %}[{{ x }}]{% endwith %}", "[ctx]"),
+            ("{% filter upper %}[{{ x }}]{% endfilter %}", "[CTX]"),
+            ("{% set y %}[{{ x }}]{% endset %}{{ y }}", "[ctx]"),
+            ("{% include 'x.html' %}", "[ctx]"),
+        ),
+    )
+    def test_set_in_every_branch_read_earlier(self, before, expect):
+        # Code that runs before the if still sees the value passed in.
+        env = Environment(loader=DictLoader({"x.html": "[{{ x }}]"}))
+        tmpl = env.from_string(
+            before + "{% if c %}{% set x = 1 %}{% else %}{% set x = 2 %}{% endif %}"
+            "{{ x }}"
+        )
+        assert tmpl.render(c=True, x="ctx") == expect + "1"
+        assert tmpl.render(c=False, x="ctx") == expect + "2"
+
 
 class TestMacros:
     def test_simple(self, env_trim):
