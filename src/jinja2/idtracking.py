@@ -45,6 +45,9 @@ class Symbols:
         self.refs: t.Dict[str, str] = {}
         self.loads: t.Dict[str, t.Any] = {}
         self.stores: t.Set[str] = set()
+        # Names that nested scopes (loops, macros, ...) may load from this
+        # scope. They can see a name's value before this scope assigns it.
+        self.nested_loads: t.Set[str] = set()
 
     def analyze_node(self, node: nodes.Node, **kwargs: t.Any) -> None:
         visitor = RootVisitor(self)
@@ -92,6 +95,7 @@ class Symbols:
         rv.refs = self.refs.copy()
         rv.loads = self.loads.copy()
         rv.stores = self.stores.copy()
+        rv.nested_loads = self.nested_loads.copy()
         return rv
 
     def store(self, name: str) -> None:
@@ -132,6 +136,7 @@ class Symbols:
             self.refs.update(sym.refs)
             self.loads.update(sym.loads)
             self.stores.update(sym.stores)
+            self.nested_loads.update(sym.nested_loads)
 
         for name in stores:
             target = self.find_ref(name)
@@ -142,7 +147,18 @@ class Symbols:
                 if outer_target is not None:
                     self.loads[target] = (VAR_LOAD_ALIAS, outer_target)
                     continue
-            self.loads[target] = (VAR_LOAD_RESOLVE, name)
+
+            # If every branch assigns the name before reading it, the name
+            # always has a value after the branches and is never looked up.
+            # A nested scope that may load the name before it is assigned
+            # still needs the looked up value.
+            if name not in self.nested_loads and all(
+                sym.loads.get(target) == (VAR_LOAD_UNDEFINED, None)
+                for sym in branch_symbols
+            ):
+                self.loads[target] = (VAR_LOAD_UNDEFINED, None)
+            else:
+                self.loads[target] = (VAR_LOAD_RESOLVE, name)
 
     def dump_stores(self) -> t.Dict[str, str]:
         rv: t.Dict[str, str] = {}
@@ -235,6 +251,15 @@ class FrameSymbolVisitor(NodeVisitor):
     def __init__(self, symbols: "Symbols") -> None:
         self.symbols = symbols
 
+    def _note_nested_loads(self, node: nodes.Node) -> None:
+        """Remember the names a nested scope may load from this scope."""
+        for name in node.find_all(nodes.Name):
+            if name.ctx == "load":
+                self.symbols.nested_loads.add(name.name)
+
+        for ref in node.find_all(nodes.NSRef):
+            self.symbols.nested_loads.add(ref.name)
+
     def visit_Name(
         self, node: nodes.Name, store_as_param: bool = False, **kwargs: t.Any
     ) -> None:
@@ -251,6 +276,12 @@ class FrameSymbolVisitor(NodeVisitor):
 
     def visit_If(self, node: nodes.If, **kwargs: t.Any) -> None:
         self.visit(node.test, **kwargs)
+
+        # An elif test runs before the body of its own branch and of every
+        # later branch, so it reads names before those branches assign them.
+        for elif_ in node.elif_:
+            self.visit(elif_.test, **kwargs)
+
         original_symbols = self.symbols
 
         def inner_visit(nodes: t.Iterable[nodes.Node]) -> "Symbols":
@@ -262,12 +293,15 @@ class FrameSymbolVisitor(NodeVisitor):
             self.symbols = original_symbols
             return rv
 
-        body_symbols = inner_visit(node.body)
-        elif_symbols = inner_visit(node.elif_)
-        else_symbols = inner_visit(node.else_ or ())
-        self.symbols.branch_update([body_symbols, elif_symbols, else_symbols])
+        # One entry per path through the if. A missing else is still a path,
+        # one that assigns nothing.
+        branch_symbols = [inner_visit(node.body)]
+        branch_symbols.extend(inner_visit(elif_.body) for elif_ in node.elif_)
+        branch_symbols.append(inner_visit(node.else_ or ()))
+        self.symbols.branch_update(branch_symbols)
 
     def visit_Macro(self, node: nodes.Macro, **kwargs: t.Any) -> None:
+        self._note_nested_loads(node)
         self.symbols.store(node.name)
 
     def visit_Import(self, node: nodes.Import, **kwargs: t.Any) -> None:
@@ -293,23 +327,29 @@ class FrameSymbolVisitor(NodeVisitor):
         is visited as part of the outer scope.
         """
         self.visit(node.iter, **kwargs)
+        self._note_nested_loads(node)
 
     def visit_CallBlock(self, node: nodes.CallBlock, **kwargs: t.Any) -> None:
         self.visit(node.call, **kwargs)
+        self._note_nested_loads(node)
 
     def visit_FilterBlock(self, node: nodes.FilterBlock, **kwargs: t.Any) -> None:
         self.visit(node.filter, **kwargs)
+        self._note_nested_loads(node)
 
     def visit_With(self, node: nodes.With, **kwargs: t.Any) -> None:
         for target in node.values:
             self.visit(target)
+        self._note_nested_loads(node)
 
     def visit_AssignBlock(self, node: nodes.AssignBlock, **kwargs: t.Any) -> None:
         """Stop visiting at block assigns."""
         self.visit(node.target, **kwargs)
+        self._note_nested_loads(node)
 
     def visit_Scope(self, node: nodes.Scope, **kwargs: t.Any) -> None:
         """Stop visiting at scopes."""
+        self._note_nested_loads(node)
 
     def visit_Block(self, node: nodes.Block, **kwargs: t.Any) -> None:
         """Stop visiting at blocks."""
